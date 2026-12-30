@@ -1,0 +1,11 @@
+# 安装：conda create -n meeting-asr python=3.11 && conda activate meeting-asr
+#       pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+# torch 固定 2.5.1：torchaudio 2.9 起改了音频读取接口，funasr 还没完全适配
+torch==2.5.1
+torchaudio==2.5.1
+funasr==1.4.30
+modelscope==1.40.3
+fastapi==0.168.5
+uvicorn[standard]==0.58.0
+python-multipart==0.0.37
+rapidfuzz==4.0.1          # 评测：计算字错率（eval/alimeeting.py）
