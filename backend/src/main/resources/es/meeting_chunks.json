@@ -1,0 +1,26 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+  },
+  "mappings": {
+    "properties": {
+      "meeting_id":    { "type": "long" },
+      "meeting_title": { "type": "text", "analyzer": "cjk" },
+      "kind":          { "type": "keyword" },
+      "seq_from":      { "type": "integer" },
+      "seq_to":        { "type": "integer" },
+      "start_ms":      { "type": "integer" },
+      "speakers":      { "type": "integer" },
+      "refs":          { "type": "integer" },
+      "text":          { "type": "text", "analyzer": "cjk" },
+      "vector": {
+        "type": "dense_vector",
+        "dims": 1024,
+        "index": true,
+        "similarity": "cosine",
+        "index_options": { "type": "hnsw", "m": 16, "ef_construction": 100 }
+      }
+    }
+  }
+}

@@ -1,0 +1,193 @@
+server:
+  port: ${APP_PORT:18600}
+  # 只监听本机：这是共享服务器，接口背后连着你的大模型额度，不能让别人随便调用。
+  # 在自己电脑上访问时用 SSH 端口转发（见 README）。
+  address: 127.0.0.1
+
+spring:
+  lifecycle:
+    # 优雅停机：停止时等进行中的请求处理完。SSE 长连接（MCP 会话、提醒订阅）永远不会"处理完"，
+    # 默认要等满 30 秒才放弃，这里缩短到 10 秒
+    timeout-per-shutdown-phase: 10s
+  application:
+    name: meeting-agent
+  config:
+    # 从项目根目录的 .env 读取密钥（这个文件不提交到 Git）
+    import: optional:file:../.env[.properties]
+  datasource:
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:18606/meeting_agent?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true}
+    username: ${DB_USERNAME:meeting}
+    password: ${MYSQL_PASSWORD:}
+  data:
+    redis:
+      host: 127.0.0.1
+      port: ${REDIS_PORT:18607}
+      password: ${REDIS_PASSWORD:}
+      timeout: 3s
+  elasticsearch:
+    uris: ${ES_URL:http://127.0.0.1:18630}
+    username: elastic
+    password: ${ES_PASSWORD:}
+    connection-timeout: 3s
+    socket-timeout: 30s
+  servlet:
+    multipart:
+      # 单个会议文件最大 500MB（一小时左右的会议视频）
+      max-file-size: ${APP_MAX_UPLOAD:500MB}
+      max-request-size: ${APP_MAX_UPLOAD:500MB}
+  flyway:
+    # 第 2 步的 meeting 表是用 init.sql 建的，没有 Flyway 的执行记录。
+    # baseline：把已有的库当作 V1，只执行 V2 及以后的脚本。全新的空库则从 V1 开始执行
+    baseline-on-migrate: true
+    baseline-version: 1
+  ai:
+    # 第 1 步只启用对话模型；向量、语音等模型后面用到再开
+    model:
+      embedding: none
+      image: none
+      audio:
+        speech: none
+        transcription: none
+      moderation: none
+    mcp:
+      server:
+        name: meeting-agent
+        version: 0.1.0
+        type: SYNC
+        instructions: 会议助手：查询会议列表、纪要、待办，在会议原文中检索
+        # 端点：GET /sse 建立连接，POST /mcp/message 发送请求
+    openai:
+      api-key: ${LLM_API_KEY:未配置}
+      # 默认用 DeepSeek；换通义千问改成 https://dashscope.aliyuncs.com/compatible-mode
+      base-url: ${LLM_BASE_URL:https://api.deepseek.com}
+      chat:
+        options:
+          model: ${LLM_MODEL:deepseek-chat}
+          temperature: 0.7
+    # 调用大模型失败（网络错误、429 限流、5xx）时自动重试，默认 10 次太多，改成 3 次
+    retry:
+      max-attempts: 3
+      backoff:
+        initial-interval: 2s
+        multiplier: 2
+
+mybatis-plus:
+  global-config:
+    db-config:
+      # 逻辑删除：调用 deleteById 时实际执行 UPDATE ... SET deleted=1，查询时自动加 deleted=0
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+app:
+  storage:
+    # 上传文件存放目录（相对 backend 目录，已在 .gitignore 中忽略）
+    root: ${APP_STORAGE_ROOT:../data/uploads}
+  asr:
+    # 语音识别后端：local（本地 FunASR GPU 服务）/ openai（兼容 Whisper API，无显卡低配模式）
+    provider: ${ASR_PROVIDER:local}
+    # Python 语音识别服务地址
+    base-url: ${ASR_BASE_URL:http://127.0.0.1:18610}
+    cloud-base-url: ${ASR_CLOUD_BASE_URL:https://api.openai.com}
+    cloud-api-key: ${ASR_CLOUD_API_KEY:}
+    cloud-model: ${ASR_CLOUD_MODEL:whisper-1}
+    # 单个文件的识别超时：一小时的会议在 GPU 上大约一两分钟，留足余量
+    timeout: ${ASR_TIMEOUT:PT30M}
+    # 同时处理几个转写任务（GPU 推理本身是串行的，2 个可以让一个在推理时另一个做音频转换）
+    concurrency: 2
+    queue-capacity: 100
+    # 临时错误（显存不足、服务重启中）的重试：最多 3 次，间隔 5s、10s（指数退避）
+    max-attempts: ${ASR_MAX_ATTEMPTS:3}
+    retry-backoff: ${ASR_RETRY_BACKOFF:PT5S}
+  correction:
+    # 转写完成后用大模型校对：只改同音错字，保留口语原貌（评测和提示词见 TranscriptCorrector）。
+    # 关掉就直接用识别原文
+    enabled: ${CORRECTION_ENABLED:true}
+    # 每次发给大模型的句子数（和评测一致）
+    chunk-size: 40
+    # 防护：一句话改动超过 30%（短句至少允许改 2 个字）就当作改写，拒绝
+    max-edit-ratio: 0.3
+    # 一场会议同时请求大模型的最大数量
+    max-parallel: 4
+  summary:
+    # 转写完成后自动生成纪要
+    auto: true
+    # 每段最多多少字。不超过一段就一次生成，超过就 Map-Reduce。
+    # 实测（26 分钟会议）：一次生成 5 个议题、13K+1.5K token；分 3 段 13 个议题、18K+5K token。
+    # 模型一次看完全文效果最好、也更省，所以阈值尽量大：30000 字约 2 万 token，覆盖 1 小时左右的会议，
+    # 更长的会议才走 Map-Reduce
+    chunk-chars: ${SUMMARY_CHUNK_CHARS:30000}
+    # 整个应用同时请求大模型的最大数量（防止触发 API 限流）
+    max-parallel: 4
+    # 同时处理几场会议的纪要
+    concurrency: 2
+  rag:
+    # 向量化 + 重排序服务地址
+    embed-url: ${EMBED_URL:http://127.0.0.1:18620}
+    index: meeting_chunks
+    # 转写原文按约 300 字切块，相邻块重叠约 60 字
+    chunk-chars: 300
+    overlap-chars: 60
+    # 每路（BM25 / 向量）召回多少条，再融合、精排
+    recall-size: 20
+    # RRF 融合的 k 值（业界常用 60）
+    rrf-k: 60
+    # 精排后取前几条交给大模型
+    top-k: 6
+    # 拒答阈值：精排后最相关片段的分数低于它，就认为会议里没聊过，直接回答"没找到"，不调用大模型。
+    # 评测集实测：可回答问题的最高分最低 0.039（原文识别错字多），不可回答问题 0.000~0.070，两者有重叠。
+    # 所以阈值取低一点，只挡掉明显无关的；分数在灰色区间的交给大模型按提示词判断（第二道关）。
+    # 第 7 步重新转写（参会人数 + 校对）后，可回答问题最低分降到 0.013（口语多的片段精排分本来就低），
+    # 0.03 会误拒 2 个可回答问题；不可回答问题里明显无关的仍是 0.000~0.002，所以下调到 0.01
+    min-score: ${RAG_MIN_SCORE:0.01}
+  agent:
+    # 一次请求最多调用几轮工具（防止模型反复调用工具陷入死循环、token 失控）
+    max-steps: ${AGENT_MAX_STEPS:6}
+    # 一次请求最多执行几次写操作（新建待办、改状态、设提醒），超过后要求模型先向用户确认
+    max-writes: ${AGENT_MAX_WRITES:3}
+    # 多轮记忆保留最近多少条消息（用户 + 助手各算一条）
+    memory-messages: 20
+    # 对话多久没动静就过期删除
+    memory-ttl: P7D
+    # 系统提示词版本：full（完整规则）/ basic（只有身份和时间，消融实验用）
+    prompt: ${AGENT_PROMPT:full}
+    # 同时处理几个 Agent 流式请求
+    concurrency: 4
+  reminder:
+    # 多久检查一次到期的提醒
+    poll-interval: PT10S
+  voiceprint:
+    # CAM++ 声纹余弦相似度阈值：>= 此值自动匹配为同一说话人
+    match-threshold: ${VOICEPRINT_MATCH_THRESHOLD:0.55}
+  vision:
+    # 视频关键帧（PPT / 共享屏幕）抽取与 VLM 理解（VLM_MODEL 为空时仅抽取时间轴缩略图）
+    enabled: ${VISION_ENABLED:true}
+    auto: ${VISION_AUTO:true}
+    scene-threshold: ${VISION_SCENE_THRESHOLD:0.28}
+    min-interval-sec: ${VISION_MIN_INTERVAL_SEC:5}
+    max-frames: ${VISION_MAX_FRAMES:24}
+    vlm-base-url: ${VLM_BASE_URL:${LLM_BASE_URL:https://api.deepseek.com}}
+    vlm-api-key: ${VLM_API_KEY:${LLM_API_KEY:}}
+    vlm-model: ${VLM_MODEL:}
+  auth:
+    # 默认关闭，保持本机 SSH 转发单人使用零配置；团队部署时设为 true
+    enabled: ${AUTH_ENABLED:false}
+    secret: ${AUTH_SECRET:meeting-agent-change-me-in-prod}
+    admin-username: ${AUTH_ADMIN_USERNAME:admin}
+    admin-password: ${AUTH_ADMIN_PASSWORD:admin123456}
+    token-ttl: P7D
+  metrics:
+    # Token 成本估算单价（元 / 百万 token，默认参考 DeepSeek-Chat）
+    input-price-per-million: ${LLM_INPUT_PRICE_PER_M:2.0}
+    output-price-per-million: ${LLM_OUTPUT_PRICE_PER_M:8.0}
+
+logging:
+  level:
+    # 打印实际执行的 SQL，方便学习 MyBatis-Plus 生成了什么语句
+    com.meetingagent.meeting.MeetingMapper: debug
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
