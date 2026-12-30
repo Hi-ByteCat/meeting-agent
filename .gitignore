@@ -1,0 +1,27 @@
+# 密钥（绝不提交）
+.env
+
+# 构建产物
+target/
+# 前端打包产物（npm run build 输出到这里，再由 Maven 打进 jar）
+backend/src/main/resources/static/
+node_modules/
+# 启停脚本记录的进程号
+run/
+*.log
+logs/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 上传的会议文件、模型权重
+data/
+*.pt
+*.onnx

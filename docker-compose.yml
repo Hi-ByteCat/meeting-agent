@@ -1,0 +1,56 @@
+# 项目依赖的中间件。用法（在项目根目录）：
+#   docker compose up -d      启动
+#   docker compose ps         查看状态
+#   docker compose down       停止（数据保留在 volume 里，不会丢）
+# 密码从同目录的 .env 读取。所有端口只绑定 127.0.0.1，共享服务器上其他人连不上。
+name: meeting-agent
+
+services:
+  mysql:
+    image: mysql:8.0.41
+    container_name: ma-mysql
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18606:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 中配置 MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: meeting_agent
+      MYSQL_USER: meeting
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请在 .env 中配置 MYSQL_PASSWORD}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      # 表结构由 Java 服务启动时用 Flyway 自动创建和升级（backend/src/main/resources/db/migration）
+      - ma-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Agent 多轮对话记忆
+  redis:
+    image: redis:7-alpine
+    container_name: ma-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18607:6379"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请在 .env 中配置 REDIS_PASSWORD}
+    # 密码通过环境变量传入，不直接写在命令里。Redis 启动后会改写进程标题，
+    # 共享服务器上其他用户 ps 看到的只是 "redis-server *:6379"，看不到参数
+    # appendonly：开启 AOF 持久化，重启不丢对话；maxmemory：限制内存，满了优先淘汰设置了过期时间的 key
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes --maxmemory 256mb --maxmemory-policy volatile-lru"]
+    volumes:
+      - ma-redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  ma-mysql-data:
+  ma-redis-data:
